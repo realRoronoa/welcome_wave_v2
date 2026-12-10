@@ -78,6 +78,27 @@ def _safe_filename(name: str) -> str:
     return (cleaned[:96] or "receipt.pdf").lstrip(".")
 
 
+def _inr(paise: int) -> str:
+    """Format paise with Indian digit grouping for user-visible amounts."""
+    value = int(paise)
+    sign = "-" if value < 0 else ""
+    rupees, subunits = divmod(abs(value), 100)
+    digits = str(rupees)
+    if len(digits) > 3:
+        tail, head = digits[-3:], digits[:-3]
+        groups = []
+        while head:
+            groups.append(head[-2:])
+            head = head[:-2]
+        digits = ",".join(reversed(groups)) + "," + tail
+    return f"{sign}₹{digits}.{subunits:02d}"
+
+
+def _claim_amount(claim: dict) -> str:
+    amount = int(claim.get("amount_cents") or 0)
+    return f"${amount / 100:,.2f}" if str(claim.get("currency", "INR")).upper() == "USD" else _inr(amount)
+
+
 def _decode_receipt(file_base64: str, file_mime: str, file_name: str) -> tuple[bytes, str, str]:
     payload = file_base64.strip()
     if payload.startswith("data:") and "," in payload:
@@ -121,7 +142,9 @@ def _builtin_receipt_svg(claim: dict) -> bytes:
     dt = html.escape(str(claim.get("incurred_on") or ""))
     status = html.escape(str(claim.get("status") or "pending").upper())
     amt = int(claim.get("amount_cents") or 0)
-    dollars = f"${amt / 100:,.2f}"
+    currency = str(claim.get("currency", "INR")).upper()
+    symbol = "₹" if currency == "INR" else "$"
+    rupees = _claim_amount(claim)
     cid = html.escape(str(claim.get("id") or "")[:8].upper())
 
     # Seeded flagged demo claim renders a visibly suspicious tampered receipt so live AI re-scan reproduces real findings!
@@ -136,21 +159,22 @@ def _builtin_receipt_svg(claim: dict) -> bytes:
   <text x="60" y="150" font-family="ui-monospace, monospace" font-size="13" fill="#64748b">Date: {dt} · {cat}</text>
   <line x1="60" y1="182" x2="460" y2="182" stroke="#e2e8f0" stroke-dasharray="4 4"/>
   <text x="60" y="224" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#0f172a">Standing Desk Converter</text>
-  <text x="460" y="224" text-anchor="end" font-family="ui-monospace, monospace" font-size="15" fill="#0f172a">$200.00</text>
-  <text x="60" y="264" font-family="ui-monospace, monospace" font-size="13" fill="#475569">Subtotal: $200.00</text>
-  <text x="60" y="292" font-family="ui-monospace, monospace" font-size="13" fill="#475569">Sales Tax (8%): $16.00</text>
+  <text x="460" y="224" text-anchor="end" font-family="ui-monospace, monospace" font-size="15" fill="#0f172a">{symbol}200.00</text>
+  <text x="60" y="264" font-family="ui-monospace, monospace" font-size="13" fill="#475569">Subtotal: {symbol}200.00</text>
+  <text x="60" y="292" font-family="ui-monospace, monospace" font-size="13" fill="#475569">GST (18%): {symbol}36.00</text>
   <line x1="60" y1="324" x2="460" y2="324" stroke="#fecaca"/>
   <rect x="60" y="348" width="400" height="96" rx="12" fill="#fef3f2" stroke="#fecdca"/>
-  <text x="84" y="378" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#c9281c">TOTAL DUE (USD)</text>
-  <text x="436" y="422" text-anchor="end" font-family="ui-monospace, monospace" font-size="28" font-weight="700" fill="#0f172a">Total {dollars}</text>
+  <text x="84" y="378" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8" fill="#c9281c">TOTAL DUE ({currency})</text>
+  <text x="436" y="422" text-anchor="end" font-family="ui-monospace, monospace" font-size="28" font-weight="700" fill="#0f172a">Total {rupees}</text>
   <text x="60" y="490" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">No payment authorization · Edited export</text>
 </svg>"""
         return svg.encode("utf-8")
 
-    sub = round(amt / 1.08)
+    sub = round(amt / 1.18)
     tax = amt - sub
-    sub_str = f"${sub / 100:,.2f}"
-    tax_str = f"${tax / 100:,.2f}"
+    format_amount = _inr if currency == "INR" else lambda value: f"${value / 100:,.2f}"
+    sub_str = format_amount(sub)
+    tax_str = format_amount(tax)
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="520" height="660" viewBox="0 0 520 660">
   <rect width="520" height="660" rx="20" fill="#f8fafc"/>
   <rect x="28" y="28" width="464" height="604" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
@@ -164,11 +188,11 @@ def _builtin_receipt_svg(claim: dict) -> bytes:
   <text x="60" y="252" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#0f172a">{desc[:48]}</text>
   <text x="460" y="252" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="15" font-weight="600" fill="#0f172a">{sub_str}</text>
   <text x="60" y="294" font-family="ui-monospace, monospace" font-size="12.5" fill="#64748b">Subtotal: {sub_str}</text>
-  <text x="60" y="320" font-family="ui-monospace, monospace" font-size="12.5" fill="#64748b">Sales Tax (8%): {tax_str}</text>
+  <text x="60" y="320" font-family="ui-monospace, monospace" font-size="12.5" fill="#64748b">Tax (18%): {tax_str}</text>
   <line x1="60" y1="346" x2="460" y2="346" stroke="#e2e8f0"/>
   <rect x="60" y="368" width="400" height="88" rx="12" fill="#f0fdfa" stroke="#99f6e4"/>
-  <text x="84" y="402" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f766e">TOTAL PAID (USD)</text>
-  <text x="436" y="422" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="30" font-weight="700" fill="#0f172a">Total {dollars}</text>
+  <text x="84" y="402" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f766e">TOTAL PAID ({currency})</text>
+  <text x="436" y="422" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="30" font-weight="700" fill="#0f172a">Total {rupees}</text>
   <text x="60" y="496" font-family="ui-monospace, monospace" font-size="12" fill="#475569">Paid · Visa ending in 4242 · Auth Code 8F92KA</text>
   <rect x="60" y="518" width="132" height="30" rx="15" fill="#0f172a"/>
   <text x="126" y="538" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" font-weight="700" fill="#ffffff">{status}</text>
@@ -180,7 +204,7 @@ def _builtin_receipt_svg(claim: dict) -> bytes:
 # ================================================================ 1. REIMBURSEMENTS & AI BILL FORENSICS
 def _wallet_summary_for(claims: list[dict], limits: dict[str, int], year: int | None = None) -> dict:
     year = year or date.today().year
-    claims = allowances.claims_in_year(claims, year)
+    claims = [r for r in allowances.claims_in_year(claims, year) if str(r.get("currency", "INR")).upper() == "INR"]
     categories = []
     tot_limit = tot_approved = tot_paid = tot_pending = 0
     for cat, meta in CATEGORY_META.items():
@@ -226,6 +250,7 @@ def reimbursements_summary(project_id: str, year: int | None = None, user: User 
     team_stats = None
     if can_manage:
         team_claims = allowances.claims_in_year(ws.list_claims(c.store, user.org_id, project_id), year)
+        inr_team_claims = [r for r in team_claims if str(r.get("currency", "INR")).upper() == "INR"]
         active_members = [m for m in c.store.members(project_id) if m.status == "active" and m.role != "executive"]
         flagged_cnt = sum(
             1
@@ -238,9 +263,9 @@ def reimbursements_summary(project_id: str, year: int | None = None, user: User 
         team_stats = {
             "member_count": len(active_members),
             "company_pool_cents": wallet["total_limit_cents"] * max(1, len(active_members)),
-            "approved_cents": sum(int(r["amount_cents"]) for r in team_claims if r["status"] in {"approved", "paid"}),
-            "paid_cents": sum(int(r["amount_cents"]) for r in team_claims if r["status"] == "paid"),
-            "pending_cents": sum(int(r["amount_cents"]) for r in team_claims if r["status"] == "pending"),
+            "approved_cents": sum(int(r["amount_cents"]) for r in inr_team_claims if r["status"] in {"approved", "paid"}),
+            "paid_cents": sum(int(r["amount_cents"]) for r in inr_team_claims if r["status"] == "paid"),
+            "pending_cents": sum(int(r["amount_cents"]) for r in inr_team_claims if r["status"] == "pending"),
             "pending_count": sum(1 for r in team_claims if r["status"] == "pending"),
             "flagged_count": flagged_cnt,
             "verified_count": verified_cnt,
@@ -253,6 +278,7 @@ def reimbursements_summary(project_id: str, year: int | None = None, user: User 
         "can_edit_policy": user.role == "admin",
         "team_claims": team_claims,
         "team_stats": team_stats,
+        "legacy_policy_usd": ws.get_legacy_reimbursement_policies(c.store, user.org_id),
     }
 
 
@@ -292,7 +318,7 @@ class ClaimCreateIn(BaseModel):
     merchant: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=600)
     amount_cents: int = Field(gt=0, le=10_000_000)
-    currency: str = Field(default="USD", min_length=3, max_length=3)
+    currency: Literal["INR"] = "INR"
     incurred_on: date
     file_name: str = Field(min_length=1, max_length=180)
     file_mime: str = Field(default="application/pdf", max_length=80)
@@ -312,21 +338,19 @@ def submit_reimbursement(body: ClaimCreateIn, user: User = _MEMBER, c=_CONTAINER
     wallet = _wallet_summary_for(mine, limits, body.incurred_on.year)
     cat_row = next(r for r in wallet["categories"] if r["category"] == body.category)
     if body.amount_cents > cat_row["remaining_cents"]:
-        rem = cat_row["remaining_cents"] / 100
         raise HTTPException(
             409,
             detail={
                 "code": "allowance_exceeded",
-                "message": f"Exceeds your remaining {cat_row['label']} allowance (${rem:,.2f} available).",
+                "message": f"Exceeds your remaining {cat_row['label']} allowance ({_inr(cat_row['remaining_cents'])} available).",
             },
         )
     if body.amount_cents > wallet["remaining_cents"]:
-        rem = wallet["remaining_cents"] / 100
         raise HTTPException(
             409,
             detail={
                 "code": "allowance_exceeded",
-                "message": f"Exceeds your total remaining reimbursement allowance (${rem:,.2f} available).",
+                "message": f"Exceeds your total remaining reimbursement allowance ({_inr(wallet['remaining_cents'])} available).",
             },
         )
 
@@ -344,6 +368,14 @@ def submit_reimbursement(body: ClaimCreateIn, user: User = _MEMBER, c=_CONTAINER
         ai_ready=bool(c.settings.ai_ready),
     )
     analysis = audit["analysis"]
+    if analysis["extracted"].get("currency") != "INR":
+        raise HTTPException(
+            422,
+            detail={
+                "code": "receipt_currency_not_inr",
+                "message": "Wallet accepts INR receipts only. Convert using your organization's approved rate and attach the INR receipt.",
+            },
+        )
 
     # Receipt analysis runs before acquiring a database lock. Recheck the allowance atomically when saving.
     with ws.workplace_writing(c.store, user.org_id):
@@ -380,13 +412,13 @@ def submit_reimbursement(body: ClaimCreateIn, user: User = _MEMBER, c=_CONTAINER
             "forensic_verdict": analysis["verdict"],
             "forensic_score": analysis["score"],
         })
-        dollars = f"${body.amount_cents / 100:,.2f}"
+        rupees = _inr(body.amount_cents)
         tag = "⚠ AI Forensics Flagged" if analysis["verdict"] == "likely_fake" else (
             "AI Review Needed" if analysis["verdict"] == "review_needed" else f"AI Verified {analysis['score']}/100"
         )
         for m in c.store.members(body.project_id):
             if m.status == "active" and m.role in {"manager", "admin"} and m.id != user.id:
-                c.store.notify(m.id, "reimbursement", f"{user.name} submitted a {dollars} bill ({body.merchant.strip()}) · {tag}", "/wallet")
+                c.store.notify(m.id, "reimbursement", f"{user.name} submitted a {rupees} bill ({body.merchant.strip()}) · {tag}", "/wallet")
         return claim
 
 
@@ -481,6 +513,8 @@ def decide_reimbursement(claim_id: str, body: ClaimDecideIn, user: User = _MANAG
     if claim["status"] == "withdrawn":
         raise HTTPException(409, "Withdrawn claims cannot be decided.")
     if body.status in {"approved", "paid"}:
+        if str(claim.get("currency", "INR")).upper() != "INR":
+            raise HTTPException(409, detail={"code": "legacy_currency", "message": "This USD claim is preserved. Convert it using your organization's approved rate before recording an INR approval or payment."})
         claims = [r for r in ws.list_claims(c.store, user.org_id, claim["project_id"], user_id=claim["user_id"])
                   if r["id"] != claim_id]
         wallet = _wallet_summary_for(claims, ws.get_reimbursement_policies(c.store, user.org_id), date.fromisoformat(str(claim["incurred_on"])).year)
@@ -494,8 +528,8 @@ def decide_reimbursement(claim_id: str, body: ClaimDecideIn, user: User = _MANAG
         "amount_cents": claim["amount_cents"],
     })
     if claim["user_id"] != user.id:
-        dollars = f"${int(claim['amount_cents']) / 100:,.2f}"
-        c.store.notify(claim["user_id"], "reimbursement", f"Your {dollars} claim ({claim['merchant']}) was {body.status}.", "/wallet")
+        rupees = _claim_amount(claim)
+        c.store.notify(claim["user_id"], "reimbursement", f"Your {rupees} claim ({claim['merchant']}) was {body.status}.", "/wallet")
     return updated
 
 
@@ -514,7 +548,7 @@ def export_reimbursements_csv(project_id: str, scope: Literal["mine", "team"] = 
     )
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Date", "Employee", "Category", "Merchant", "Description", "Amount (USD)", "Status", "AI Verdict", "AI Score", "Reviewer", "Review Note"])
+    writer.writerow(["Date", "Employee", "Category", "Merchant", "Description", "Amount", "Currency", "Status", "AI Verdict", "AI Score", "Reviewer", "Review Note"])
     for r in rows:
         ai = r.get("ai_analysis") or {}
         writer.writerow([
@@ -524,6 +558,7 @@ def export_reimbursements_csv(project_id: str, scope: Literal["mine", "team"] = 
             r.get("merchant", ""),
             r.get("description", ""),
             f"{int(r.get('amount_cents') or 0) / 100:.2f}",
+            r.get("currency", "INR"),
             r.get("status", ""),
             ai.get("verdict", ""),
             ai.get("score", ""),
@@ -541,7 +576,7 @@ def export_reimbursements_csv(project_id: str, scope: Literal["mine", "team"] = 
 @_workplace_write
 def update_reimbursement_policies(body: PolicyPatchIn, user: User = _ADMIN, c=_CONTAINER):
     if any(cents < 0 or cents > 10_000_000 for cents in body.limits.values()):
-        raise HTTPException(422, "Allowance cap must be between $0 and $100,000.")
+        raise HTTPException(422, "Allowance cap must be between ₹0 and ₹100,000.")
     out = ws.get_reimbursement_policies(c.store, user.org_id)
     for cat, cents in body.limits.items():
         out = ws.upsert_reimbursement_policy(c.store, user.org_id, cat, cents)
@@ -1556,7 +1591,7 @@ def team_chat_context(project_id: str, user: User = _MEMBER, c=_CONTAINER):
     wallet_items = [
         {
             "kind": "wallet",
-            "label": f"{r['merchant']} · ${int(r['amount_cents']) / 100:,.2f}",
+            "label": f"{r['merchant']} · {_claim_amount(r)}",
             "href": f"/wallet?claim={r['id']}",
             "meta": str(r["status"]).title(),
         }

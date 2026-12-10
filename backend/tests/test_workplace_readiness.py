@@ -107,7 +107,7 @@ def test_invalid_wallet_policy_does_not_partially_write(client):
     assert ws.get_reimbursement_policies(store, org) == before
 
 
-def test_rejected_claim_cannot_be_paid_over_current_cap(client):
+def test_legacy_usd_claim_cannot_be_paid_against_inr_caps(client):
     store = client.app.state.container.store
     org = store.get_user("u-vijay").org_id
     claim = ws.create_claim(store, org_id=org, project_id="proj-demo", user_id="u-vijay", category="equipment",
@@ -117,8 +117,20 @@ def test_rejected_claim_cannot_be_paid_over_current_cap(client):
     response = client.post(f"/api/reimbursements/{claim['id']}/decide", json={"status": "paid"},
                            headers={"X-Demo-User": "u-priya"})
     assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "allowance_exceeded"
+    assert response.json()["detail"]["code"] == "legacy_currency"
     assert ws.get_claim(store, claim["id"])["status"] == "rejected"
+
+
+def test_legacy_usd_caps_stay_separate_when_inr_caps_are_saved(client):
+    store = client.app.state.container.store
+    org = store.get_user("u-admin").org_id
+    ws.upsert_reimbursement_policy(store, org, "equipment", 210_000)
+    ws._mem(store)["reimbursement_policies"][(org, "equipment")]["currency"] = "USD"
+    assert ws.get_legacy_reimbursement_policies(store, org)["equipment"] == 210_000
+    assert ws.get_reimbursement_policies(store, org)["equipment"] == 150_000
+    ws.upsert_reimbursement_policy(store, org, "equipment", 175_000)
+    assert ws.get_reimbursement_policies(store, org)["equipment"] == 175_000
+    assert ws.get_legacy_reimbursement_policies(store, org)["equipment"] == 210_000
 
 
 def test_leave_roster_includes_mentor_and_excludes_deactivated_people():

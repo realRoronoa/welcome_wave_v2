@@ -259,6 +259,9 @@ def _extract_financial_fields(text: str, file_name: str) -> dict[str, Any]:
     stem = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", file_name)
     stem_clean = re.sub(r"[_\-]+", " ", stem).strip()
     lower = f"{stem_clean} {text}".lower()
+    currency = "FOREIGN" if re.search(r"(?:\$|\busd\b|€|£|\bgbp\b)", lower) else "INR"
+    amount_pattern = r"((?:\d{1,3}(?:,\d{2})*,\d{3}|\d+)(?:\.\d{1,2})?)"
+    money_prefix = r"(?:₹|\bINR\b|\bRs\.?\s*|\$)?\s*"
 
     category = "equipment"
     if any(w in lower for w in ("udemy", "coursera", "oreilly", "o'reilly", "book", "course", "exam", "cert", "pragmatic", "manning", "cncf", "linux foundation", "training")):
@@ -275,28 +278,28 @@ def _extract_financial_fields(text: str, file_name: str) -> dict[str, Any]:
     discount_vals: list[float] = []
     total_vals: list[float] = []
 
-    for m in re.finditer(r"(?:sub[\s\-]?total)\s*[:=]?\s*\$?\s*(\d{1,5}(?:,\d{3})*(?:\.\d{2})?)", text, re.I):
+    for m in re.finditer(rf"(?:sub[\s\-]?total)\s*[:=]?\s*{money_prefix}{amount_pattern}", text, re.I):
         v = _parse_money_val(m.group(1))
         if v is not None:
             subtotal_vals.append(v)
 
-    for m in re.finditer(r"(?:sales\s*tax|vat|gst|tax)(?:\s*\([^)]*\))?\s*[:=]?\s*\$?\s*(\d{1,4}(?:,\d{3})*(?:\.\d{2})?)", text, re.I):
+    for m in re.finditer(rf"(?:sales\s*tax|vat|gst|tax)(?:\s*\([^)]*\))?\s*[:=]?\s*{money_prefix}{amount_pattern}", text, re.I):
         v = _parse_money_val(m.group(1))
         if v is not None:
             tax_vals.append(v)
 
-    for m in re.finditer(r"(?:shipping|delivery|handling|tip)\s*[:=]?\s*\$?\s*(\d{1,4}(?:,\d{3})*(?:\.\d{2})?)", text, re.I):
+    for m in re.finditer(rf"(?:shipping|delivery|handling|tip)\s*[:=]?\s*{money_prefix}{amount_pattern}", text, re.I):
         v = _parse_money_val(m.group(1))
         if v is not None:
             shipping_vals.append(v)
 
-    for m in re.finditer(r"(?:discount|promo|coupon)\s*[:=]?\s*-?\$?\s*(\d{1,4}(?:,\d{3})*(?:\.\d{2})?)", text, re.I):
+    for m in re.finditer(rf"(?:discount|promo|coupon)\s*[:=]?\s*-?\s*{money_prefix}{amount_pattern}", text, re.I):
         v = _parse_money_val(m.group(1))
         if v is not None:
             discount_vals.append(v)
 
     for m in re.finditer(
-        r"(?:grand\s*total|total\s*paid|amount\s*paid|total\s*due|balance\s*paid|total(?:\s*\(usd\))?)\s*[:=]?\s*\$?\s*(\d{1,5}(?:,\d{3})*(?:\.\d{2})?)",
+        rf"(?:grand\s*total|total\s*paid|amount\s*paid|total\s*due|balance\s*paid|total(?:\s*\((?:usd|inr)\))?)\s*[:=]?\s*{money_prefix}{amount_pattern}",
         text,
         re.I,
     ):
@@ -306,7 +309,7 @@ def _extract_financial_fields(text: str, file_name: str) -> dict[str, Any]:
 
     all_amounts: list[float] = list(total_vals)
     if not all_amounts:
-        for m in re.finditer(r"(?:amount|paid|usd|\$)\s*[:=]?\s*\$?\s*(\d{1,5}(?:,\d{3})*(?:\.\d{2})?)", text, re.I):
+        for m in re.finditer(rf"(?:amount|paid|usd|inr|₹|rs\.?|\$)\s*[:=]?\s*{money_prefix}{amount_pattern}", text, re.I):
             v = _parse_money_val(m.group(1))
             if v is not None and 0.5 <= v <= 100_000.0:
                 all_amounts.append(v)
@@ -327,7 +330,7 @@ def _extract_financial_fields(text: str, file_name: str) -> dict[str, Any]:
             continue
         if re.search(r"\b(sub[\s\-]?total|sales\s*tax|tax|vat|gst|shipping|discount|grand\s*total|total\s*paid|total\s*due|total)\b", clean_ln, re.I):
             continue
-        lm = re.search(r"^(.{3,72}?)\s+\$?\s*(\d{1,5}(?:,\d{3})*\.\d{2})\s*$", clean_ln)
+        lm = re.search(rf"^(.{{3,72}}?)\s+{money_prefix}{amount_pattern}\s*$", clean_ln, re.I)
         if lm:
             val = _parse_money_val(lm.group(2))
             if val is not None and val > 0:
@@ -370,7 +373,7 @@ def _extract_financial_fields(text: str, file_name: str) -> dict[str, Any]:
     for ln in lines[:8]:
         if re.search(r"^(verified\s+)?(tax\s+)?(receipt|invoice|bill|date|issued|order|total|subtotal|item|proforma|estimate|quote|draft|sample|void|fake)\b", ln, re.I):
             continue
-        if re.match(r"^[\d$€£\s.,:\-#/]+$", ln):
+        if re.match(r"^[\d$€£₹\s.,:\-#/]+$", ln):
             continue
         if len(ln) >= 3:
             merchant = ln
@@ -384,6 +387,7 @@ def _extract_financial_fields(text: str, file_name: str) -> dict[str, Any]:
 
     return {
         "merchant": merchant[:80],
+        "currency": currency,
         "amount_cents": amount_cents,
         "category": category,
         "incurred_on": incurred,
@@ -476,7 +480,7 @@ def analyze_bill(
             "Duplicate submission check",
             "fail",
             -42,
-            f"Near-duplicate claim detected: same merchant ({near_dup.get('merchant')}) and exact amount (${check_amount/100:,.2f}) on {near_dup.get('incurred_on')}.",
+            f"Near-duplicate claim detected: same merchant ({near_dup.get('merchant')}) and exact amount (₹{check_amount/100:,.2f}) on {near_dup.get('incurred_on')}.",
             f"Existing claim #{str(near_dup.get('id', ''))[:8]} · status: {near_dup.get('status')}",
         )
     else:
@@ -577,8 +581,8 @@ def analyze_bill(
                 "Line-item & tax math reconciliation",
                 "fail",
                 -42,
-                f"Receipt total (${ext_total_c/100:,.2f}) does NOT match subtotal + tax (${expected_sum/100:,.2f}) — ${diff_c/100:,.2f} discrepancy!",
-                f"Subtotal ${sub_c/100:,.2f} + Tax ${(tax_c or 0)/100:,.2f} ≠ Total ${ext_total_c/100:,.2f}",
+                f"Receipt total (₹{ext_total_c/100:,.2f}) does NOT match subtotal + tax (₹{expected_sum/100:,.2f}) — ₹{diff_c/100:,.2f} discrepancy!",
+                f"Subtotal ₹{sub_c/100:,.2f} + Tax ₹{(tax_c or 0)/100:,.2f} ≠ Total ₹{ext_total_c/100:,.2f}",
             )
         else:
             tax_pct = f" ({round((tax_c / sub_c) * 100, 1)}% tax)" if (tax_c and sub_c > 0) else ""
@@ -587,8 +591,8 @@ def analyze_bill(
                 "Line-item & tax math reconciliation",
                 "pass",
                 2,
-                f"Subtotal + tax balances accurately to ${ext_total_c/100:,.2f}{tax_pct}.",
-                f"${sub_c/100:,.2f} + ${(tax_c or 0)/100:,.2f} = ${ext_total_c/100:,.2f}",
+                f"Subtotal + tax balances accurately to ₹{ext_total_c/100:,.2f}{tax_pct}.",
+                f"₹{sub_c/100:,.2f} + ₹{(tax_c or 0)/100:,.2f} = ₹{ext_total_c/100:,.2f}",
             )
     elif len(extracted["line_items"]) >= 2 and ext_total_c > 0:
         items_sum = sum(i["amount_cents"] for i in extracted["line_items"])
@@ -599,7 +603,7 @@ def analyze_bill(
                 "Line-item & tax math reconciliation",
                 "warn",
                 -20,
-                f"Sum of detected line items (${items_sum/100:,.2f}) exceeds printed total (${ext_total_c/100:,.2f}).",
+                f"Sum of detected line items (₹{items_sum/100:,.2f}) exceeds printed total (₹{ext_total_c/100:,.2f}).",
                 f"{len(extracted['line_items'])} line items parsed",
             )
         else:
@@ -608,8 +612,8 @@ def analyze_bill(
                 "Line-item & tax math reconciliation",
                 "pass",
                 0,
-                f"Parsed {len(extracted['line_items'])} itemized lines consistent with ${ext_total_c/100:,.2f} total.",
-                f"Line sum ${items_sum/100:,.2f}",
+                f"Parsed {len(extracted['line_items'])} itemized lines consistent with ₹{ext_total_c/100:,.2f} total.",
+                f"Line sum ₹{items_sum/100:,.2f}",
             )
     elif ext_total_c <= 0:
         add_check(
@@ -626,8 +630,8 @@ def analyze_bill(
             "Line-item & tax math reconciliation",
             "pass",
             0,
-            f"Extracted printed total of ${ext_total_c/100:,.2f} with consistent decimal currency formatting.",
-            f"Total ${ext_total_c/100:,.2f}",
+            f"Extracted printed total of ₹{ext_total_c/100:,.2f} with consistent decimal currency formatting.",
+            f"Total ₹{ext_total_c/100:,.2f}",
         )
 
     # Cross-check submitted form values against extracted receipt values (if user modified fields!)
@@ -637,8 +641,8 @@ def analyze_bill(
             "Claimed amount vs. receipt match",
             "fail",
             -38,
-            f"Claimed amount (${expected_amount_cents/100:,.2f}) differs from extracted receipt total (${ext_total_c/100:,.2f}).",
-            f"Delta: ${abs(expected_amount_cents - ext_total_c)/100:,.2f}",
+            f"Claimed amount (₹{expected_amount_cents/100:,.2f}) differs from extracted receipt total (₹{ext_total_c/100:,.2f}).",
+            f"Delta: ₹{abs(expected_amount_cents - ext_total_c)/100:,.2f}",
         )
     elif expected_amount_cents is not None and ext_total_c > 0:
         add_check(
@@ -646,7 +650,7 @@ def analyze_bill(
             "Claimed amount vs. receipt match",
             "pass",
             0,
-            f"Submitted amount (${expected_amount_cents/100:,.2f}) matches the receipt total.",
+            f"Submitted amount (₹{expected_amount_cents/100:,.2f}) matches the receipt total.",
             "Exact match",
         )
 
@@ -763,14 +767,23 @@ def analyze_bill(
             policy_hit[1],
             f'Policy keyword: "{policy_hit[0]}"',
         )
+    elif extracted["currency"] != "INR":
+        add_check(
+            "currency",
+            "Receipt currency",
+            "warn",
+            -10,
+            "Receipt appears to use a foreign currency. Convert it using your organization's approved rate and attach an INR receipt before submission.",
+            "Wallet amounts are recorded in INR only.",
+        )
     elif check_amount > ceiling:
         add_check(
             "security_policy",
             "Adversarial tamper & policy guard",
             "warn",
             -12,
-            f"Amount (${check_amount/100:,.2f}) is an outlier for {CATEGORY_META.get(cat_for_check, {}).get('label', cat_for_check)}.",
-            f"Typical ceiling: ${ceiling/100:,.0f}",
+            f"Amount (₹{check_amount/100:,.2f}) is an outlier for {CATEGORY_META.get(cat_for_check, {}).get('label', cat_for_check)}.",
+            f"Typical ceiling: ₹{ceiling/100:,.0f}",
         )
     else:
         add_check(
@@ -863,6 +876,12 @@ def analyze_bill(
         recommendation = "High forgery risk — reject or request original vendor PDF"
         summary = ai_summary or (flags[0] if flags else "Multiple tampering or forgery indicators detected across document forensics.")
 
+    if extracted["currency"] != "INR":
+        verdict = "review_needed"
+        risk_level = "high"
+        recommendation = "Do not submit this receipt as INR; convert it with your organization's approved rate and attach an INR receipt."
+        summary = "This receipt appears to use a foreign currency. The Wallet accepts INR only and does not apply exchange rates."
+
     return {
         # Backwards-compatible flat fields for existing callers/tests
         "merchant": extracted["merchant"],
@@ -888,6 +907,7 @@ def analyze_bill(
             "flags": flags,
             "extracted": {
                 "merchant": extracted["merchant"],
+                "currency": extracted["currency"],
                 "amount_cents": extracted["amount_cents"],
                 "subtotal_cents": extracted["subtotal_cents"],
                 "tax_cents": extracted["tax_cents"],

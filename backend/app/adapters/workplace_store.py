@@ -9,10 +9,10 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 DEFAULT_REIMBURSEMENT_LIMITS: dict[str, int] = {
-    "equipment": 150_000,  # $1,500.00 — ergonomic setup, monitor, keyboard, headset
-    "learning": 80_000,    # $800.00   — books, courses, certifications, conferences
-    "workspace": 50_000,   # $500.00   — internet stipend, co-working day passes
-    "travel": 20_000,      # $200.00   — team offsites, transit, working meals
+    "equipment": 150_000,  # ₹1,500.00 — ergonomic setup, monitor, keyboard, headset
+    "learning": 80_000,    # ₹800.00   — books, courses, certifications, conferences
+    "workspace": 50_000,   # ₹500.00   — internet stipend, co-working day passes
+    "travel": 20_000,      # ₹200.00   — team offsites, transit, working meals
 }
 
 DEFAULT_LEAVE_POLICIES: dict[str, dict] = {
@@ -123,30 +123,64 @@ def get_reimbursement_policies(store, org_id: str) -> dict[str, int]:
     if is_postgres(store):
         if not _is_uuid(org_id):
             return out
-        for r in store.rows("SELECT category, annual_limit_cents FROM reimbursement_policies WHERE org_id = CAST(:o AS uuid)", o=org_id):
-            out[str(r["category"])] = int(r["annual_limit_cents"])
+        for r in store.rows("SELECT category, annual_limit_cents, currency FROM reimbursement_policies WHERE org_id = CAST(:o AS uuid)", o=org_id):
+            if str(r["currency"]) == "INR":
+                out[str(r["category"])] = int(r["annual_limit_cents"])
         return out
     with _lock:
         for (o, cat), row in _mem(store)["reimbursement_policies"].items():
-            if o == org_id:
+            if o == org_id and row.get("currency", "INR") == "INR":
                 out[cat] = int(row["annual_limit_cents"])
     return out
+
+
+def get_legacy_reimbursement_policies(store, org_id: str) -> dict[str, int]:
+    """Return old USD caps for display only; they never enter INR budget calculations."""
+    if is_postgres(store):
+        if not _is_uuid(org_id):
+            return {}
+        return {
+            str(r["category"]): int(r["amount_cents"])
+            for r in store.rows(
+                """SELECT category, CASE WHEN currency = 'USD' THEN annual_limit_cents ELSE legacy_usd_limit_cents END AS amount_cents
+                   FROM reimbursement_policies WHERE org_id = CAST(:o AS uuid)
+                     AND (currency = 'USD' OR legacy_usd_limit_cents IS NOT NULL)""",
+                o=org_id,
+            )
+        }
+    with _lock:
+        return {
+            cat: int(row.get("legacy_usd_limit_cents") if row.get("currency", "INR") == "INR" else row["annual_limit_cents"])
+            for (o, cat), row in _mem(store)["reimbursement_policies"].items()
+            if o == org_id and (row.get("currency", "INR") == "USD" or row.get("legacy_usd_limit_cents") is not None)
+        }
 
 
 def upsert_reimbursement_policy(store, org_id: str, category: str, annual_limit_cents: int) -> dict[str, int]:
     if is_postgres(store):
         store.run(
-            """INSERT INTO reimbursement_policies (org_id, category, annual_limit_cents, updated_at)
-               VALUES (CAST(:o AS uuid), :c, :l, now())
-               ON CONFLICT (org_id, category) DO UPDATE SET annual_limit_cents = EXCLUDED.annual_limit_cents, updated_at = now()""",
+            """INSERT INTO reimbursement_policies (org_id, category, annual_limit_cents, currency, updated_at)
+               VALUES (CAST(:o AS uuid), :c, :l, 'INR', now())
+               ON CONFLICT (org_id, category) DO UPDATE SET
+                 legacy_usd_limit_cents = CASE WHEN reimbursement_policies.currency = 'USD'
+                   THEN reimbursement_policies.annual_limit_cents ELSE reimbursement_policies.legacy_usd_limit_cents END,
+                 annual_limit_cents = EXCLUDED.annual_limit_cents, currency = 'INR', updated_at = now()""",
             o=org_id, c=category, l=int(annual_limit_cents),
         )
     else:
         with _lock:
+            existing = _mem(store)["reimbursement_policies"].get((org_id, category), {})
+            legacy_usd = (
+                int(existing["annual_limit_cents"])
+                if existing.get("currency") == "USD"
+                else existing.get("legacy_usd_limit_cents")
+            )
             _mem(store)["reimbursement_policies"][(org_id, category)] = {
                 "org_id": org_id,
                 "category": category,
                 "annual_limit_cents": int(annual_limit_cents),
+                "currency": "INR",
+                "legacy_usd_limit_cents": legacy_usd,
                 "updated_at": _now(),
             }
         _announce(store, "wallet", org_id)
@@ -222,7 +256,7 @@ def create_claim(
     merchant: str,
     description: str,
     amount_cents: int,
-    currency: str = "USD",
+    currency: str = "INR",
     incurred_on: date,
     receipt_uri: str,
     receipt_name: str,

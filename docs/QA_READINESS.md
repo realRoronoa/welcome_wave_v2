@@ -1,36 +1,30 @@
-# Welcome Wave release readiness
+# Welcome Wave deployment and wallet status
 
-Updated 10 December 2026. Production: <https://welcome-wave-umber.vercel.app/>.
+Updated 10 December 2026. Source of truth: <https://github.com/realRoronoa/welcome_wave_v2>. Vultr target: <https://139-84-130-43.sslip.io/>.
 
-## Shipped
+## Shipped in source
 
-- Squad huddles now issue scoped, renewable Agora tokens and use microphone publish, remote audio subscribe, mute, presence heartbeat, stale-member expiry and cleanup on leave/navigation. The RTC SDK loads only when needed.
-- Annual leave and reimbursement budgets reset by calendar year with no carryover. New Year leave is counted per year; reimbursement year follows the receipt date. UI labels the selected year and policy. Database locks protect concurrent balance and overlap decisions.
-- Earlier audit fixes cover leave notice and buddy rules, approval rechecks, current reimbursement caps, atomic policy validation, date-range edge cases, calendar escaping, runtime dependency advisories, and crawler routes.
+- Squad huddles use scoped renewable Agora tokens, microphone publish, remote audio subscription, mute, heartbeat and cleanup.
+- Annual leave and reimbursement allowances reset by calendar year with no carryover; cross-year leave is counted per year.
+- New reimbursement claims and caps use INR/paise with Indian number grouping. Receipt parsing recognizes INR and Indian comma grouping. Foreign-currency receipts are held for review and cannot be submitted as INR without an INR receipt.
+- Existing USD claims and policy caps stay unchanged, are shown as USD, excluded from INR totals, and exported with their original currency. The database migration keeps the old caps in a USD reference column when new INR limits are saved. Legacy USD claims cannot be approved or paid against INR limits.
+- Earlier release fixes cover leave notice/buddy rules, approval rechecks, current caps, date edges, calendar escaping, runtime dependency advisories, and crawler routes.
 
-## Release evidence
+## Verification
 
-- Frontend deployed and promoted to `https://welcome-wave-umber.vercel.app/`; API deployed on Render at `https://welcome-wave-api.onrender.com/`.
-- GitHub Actions run `48497508898` passed all six jobs: PostgreSQL backend (1,480 passed, 1 skipped), memory backend (1,377 passed, 104 skipped), evaluation gates, frontend tests/typecheck/build, dependency audit and container/infrastructure release checks.
-- Post-deployment smoke: 64/64 checks passed across public health/config, access controls and five demo roles. Public routing/assets and robots/sitemap returned HTTP 200.
-- New focused coverage: 9 rollover/huddle policy tests, 3 PostgreSQL concurrency tests and 6 frontend audio lifecycle tests passed. Runtime npm audit reported zero vulnerabilities.
-- A real deployed API integration check accepted Gemini, Firebase and GitHub credentials and issued a scoped huddle token. No tokens or secrets are recorded here.
+- Backend wallet/rollover/workplace regression suite: **20 passed**; Ruff passed.
+- Frontend audio lifecycle tests: **6 passed**; TypeScript/build passed; runtime npm audit reported **0 vulnerabilities**.
+- CI and deployment are required after pushing these changes so the migration and new frontend are checked together.
 
-## Remaining production requirements
+## Vultr deployment status
 
-- The current Render free service cannot connect to Gmail SMTP on port 587. Email delivery needs an HTTPS mail provider implementation/configuration or a paid hosting plan; no upgrade or email was initiated.
-- LangSmith's live trace check failed with a connection/protocol error. Investigate the configured endpoint/key and retest without exposing credentials.
-- Google Calendar OAuth is configured, but no organization account is connected. Calendly signing key is absent. These integrations are not verified end to end.
-- Legal operator/contact/jurisdiction fields remain unset and legal enforcement is disabled. The operator must supply accurate values and review the terms.
-- The live microphone test is still pending explicit microphone permission. Agora token issuance and frontend lifecycle are tested, but a real audio call, reconnect and remote participant audio have not been certified in-browser.
-- Visual desktop/mobile, keyboard and screen-reader click-through could not be completed because the browser automation host was unavailable and the Chrome window kept switching. Do not treat API smoke as rendered UI certification.
-- Production backup restore, load testing, and real external calendar, mail, repository webhook and recording workflows remain unverified.
+The public target responds over HTTPS. It currently serves an app through Caddy/nginx. SSH was attempted for `root`, `ubuntu` and `vultr`; each was rejected because this workspace has no authorized server key. Browser automation/control-panel access is unavailable. Therefore the current code is pushed to the requested GitHub repository, but it has **not yet been deployed to Vultr**. Do not infer the new INR wallet or huddle build is live until the reported commit is visible on the site.
 
-## Repeatable checks
+To finish deployment, authorize a deploy key for this server or use the Vultr console to run the self-hosted release from `scripts/selfhost.sh release` in the existing app directory, preserving its private environment file and database volume. Then verify `/health/ready`, sign-in, the wallet migration and a new INR claim.
 
-```sh
-backend/.venv/bin/python scripts/qa_smoke.py --base-url https://welcome-wave-umber.vercel.app --demo-accounts
-cd frontend && npm test && npm run build && npm audit --omit=dev
-```
+## External service checks not certified here
 
-Use only a disposable PostgreSQL server for tests whose fixtures create/drop databases or roles. No production database was used for the concurrency checks.
+- SMTP is blocked on the previous Render free-tier deployment; the Vultr host needs its own provider check.
+- LangSmith's previous live trace check failed. Google Calendar OAuth was configured without a connected organization account; Calendly signing key was absent.
+- The real microphone call still needs browser microphone permission and a remote participant to certify end-to-end audio.
+- Legal operator/contact/jurisdiction configuration and production backup restore/load checks require operator values or production access.

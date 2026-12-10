@@ -5,11 +5,37 @@ import pytest
 
 from app.adapters import workplace_store as ws
 from app.api import workplace
-from app.services import allowances
+from app.services import allowances, bill_forensics
 from tests.test_workplace_readiness import client  # noqa: F401 - shared isolated demo fixture
 
 
 FIXTURES = (client,)
+
+
+def test_wallet_amounts_use_inr_and_indian_grouping():
+    assert workplace._inr(123456789) == "₹12,34,567.89"
+    parsed = bill_forensics._extract_financial_fields(
+        "Acme India\nGSTIN 29ABCDE1234F1Z5\nInvoice INV-123\nTotal Paid INR 99,999.50\nGST: INR 18,000.00",
+        "receipt.txt",
+    )
+    assert parsed["currency"] == "INR"
+    assert parsed["amount_cents"] == 9_999_950
+
+
+def test_wallet_flags_foreign_currency_instead_of_treating_it_as_inr():
+    result = bill_forensics.analyze_bill(b"Vendor\nTotal paid $250.00", "text/plain", "receipt.txt")
+    assert result["analysis"]["extracted"]["currency"] == "FOREIGN"
+    assert result["analysis"]["verdict"] == "review_needed"
+    assert result["amount_cents"] == 25_000
+
+
+def test_wallet_never_mixes_preserved_usd_history_into_inr_totals():
+    rows = [
+        {"category": "equipment", "amount_cents": 25_000, "currency": "USD", "status": "paid", "incurred_on": "2026-03-01"},
+        {"category": "equipment", "amount_cents": 10_000, "currency": "INR", "status": "paid", "incurred_on": "2026-03-02"},
+    ]
+    summary = workplace._wallet_summary_for(rows, ws.DEFAULT_REIMBURSEMENT_LIMITS, 2026)
+    assert summary["paid_cents"] == 10_000
 
 def test_cross_year_leave_is_split_by_business_days():
     row = {"start_date": "2026-12-30", "end_date": "2027-01-05", "half_day": False}
