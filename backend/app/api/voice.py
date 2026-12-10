@@ -14,6 +14,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import _set_tenant, check_project, container, current_user
@@ -22,7 +23,7 @@ from app.agents.core.schemas import ProposedTask
 from app.lifecycle import visibility
 from app.ports import AccessItem, User
 from app.services import scheduling
-from app.voice import platform
+from app.voice import brain, platform, speech
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 log = logging.getLogger("voice")
@@ -77,7 +78,7 @@ def _actions(c, session_id: str) -> list[dict]:
 @router.get("/config")
 def config(project_id: str | None = None, user: User = Depends(current_user), c=Depends(container)):
     if c.settings.is_demo or not c.settings.voice_ready:
-        return {"available": False, "reason": "Voice needs Agora and Murf credentials and a public HTTPS tool URL. See the Voice setup guide."}
+        return {"available": False, "reason": "Voice needs Agora, Murf and Claude credentials and a public HTTPS tool URL. See the Voice setup guide."}
     if project_id:
         check_project(c, user, project_id)
         mine = [o for o in c.store.onboardings(project_id) if o.new_hire_id == user.id and c.lifecycle.get_program(o.id)]
@@ -123,9 +124,9 @@ def activate(session_id: str, user: User = Depends(current_user), c=Depends(cont
     row = _own(c, user, session_id)
     if row["status"] != "starting":
         raise HTTPException(409, "Session already activated or ended")
-    bearer = "Bearer " + _signed(c.settings, session_id, user.org_id, user.id)
+    credential = _signed(c.settings, session_id, user.org_id, user.id)
     try:
-        agora_id = platform.start(c.settings, row["rtc_channel"], row["rtc_uid"], bearer, session_id)
+        agora_id = platform.start(c.settings, row["rtc_channel"], row["rtc_uid"], credential, session_id)
     except Exception as exc:
         c.store.run("UPDATE voice_sessions SET status = 'failed', ended_at = now() WHERE id = :s", s=session_id)
         log.warning("voice start failed", extra={"extra_fields": {"session_id": session_id, "error_type": type(exc).__name__}})
@@ -275,10 +276,14 @@ def _needed(value: str | None, label: str) -> str:
 
 @router.post("/tools/{name}")
 def tool_call(name: str, body: ToolIn, authorization: str | None = Header(default=None), c=Depends(container)):
-    if name not in {"getEmployeeContext", "searchCompanyKnowledge", "checkAccessStatus",
-                    "createAccessRequest", "requestKTSession", "createOnboardingTask"}:
+    if name not in brain.TOOL_NAMES:
         raise HTTPException(404, "Voice tool not found")
     user, row = _tool_user(c, authorization)
+    return _run_tool(c, user, row, name, body)
+
+
+def _run_tool(c, user: User, row: dict, name: str, body: ToolIn):
+    """One voice tool for the session's own employee: called by Agora (/tools) or by the voice LLM (app/voice/brain.py)."""
     session_id = str(row["id"])
     onboarding_id = str(row["onboarding_id"])
     hc = lifecycle._hire(c, user, onboarding_id, visibility.HIRE)
@@ -322,6 +327,60 @@ def tool_call(name: str, body: ToolIn, authorization: str | None = Header(defaul
     c.store.audit(user.org_id, user.id, "voice.action.proposed", str(action["id"]), {"kind": kind, "session_id": session_id})
     return {"confirmation_required": action["status"] == "pending", "action_id": str(action["id"]),
             "kind": kind, "proposed": payload, "status": action["status"], "result": action["result"]}
+
+
+class ChatIn(BaseModel):
+    """The OpenAI chat-completions request Agora's v2 engine sends. Only the conversation is used: the model, the system
+    prompt and the tools are ours."""
+    messages: list[dict] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/llm/chat/completions")
+def llm(body: ChatIn, authorization: str | None = Header(default=None), c=Depends(container)):
+    user, row = _tool_user(c, authorization)
+    org_id = user.org_id
+
+    def run_tool(name: str, args: dict, call_id: str) -> dict:
+        _set_tenant(org_id)  # the stream runs outside the request's context
+        fields = {k: v for k, v in args.items() if k in {"question", "system", "topic", "title", "description"}}
+        return _run_tool(c, user, row, name, ToolIn(**fields, tool_call_id=call_id[:200]))
+
+    def stream():
+        _set_tenant(org_id)
+        try:
+            yield from brain.sse_chunks(brain.Brain(c.settings).reply(body.messages, run_tool))
+        except Exception as exc:  # noqa: BLE001 - Agora speaks its failure message; the error stays in our log
+            log.warning("voice llm failed", extra={"extra_fields": {"session_id": str(row["id"]), "error_type": type(exc).__name__}})
+            yield from brain.sse_chunks(iter([platform.FAILURE]))
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+class SpeechIn(BaseModel):
+    """Agora's generic_http TTS request (the OpenAI /audio/speech protocol). The voice is ours (MURF_VOICE_ID)."""
+    input: str = Field(default="", max_length=4000)
+    sample_rate: int = Field(default=platform.TTS_SAMPLE_RATE, ge=8000, le=48000)
+    response_format: str = "pcm"
+
+
+def _openai_error(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "param": None, "code": status}}, status)
+
+
+@router.post("/tts/audio/speech")
+def tts(body: SpeechIn, authorization: str | None = Header(default=None), c=Depends(container)):
+    _tool_user(c, authorization)
+    text = body.input.strip()
+    if not text:
+        return _openai_error(400, "input is empty")
+    if body.response_format != "pcm":
+        return _openai_error(400, "only pcm is supported")
+    try:
+        audio = speech.stream_pcm(c.settings, text, body.sample_rate)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("voice speech failed", extra={"extra_fields": {"error_type": type(exc).__name__}})
+        return _openai_error(502, "speech is unavailable")
+    return StreamingResponse(audio, media_type="audio/pcm", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 class DecideIn(BaseModel):
