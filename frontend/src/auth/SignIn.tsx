@@ -6,8 +6,8 @@ import { Agree } from "./Agree";
 import { Busy, EntryLayout, GoogleGlyph, initials, PasswordInput } from "./Entry";
 import "../styles/signin.css";
 
-// closing the Google window is a choice, not an error
-const QUIET = new Set(["auth/popup-closed-by-user", "auth/cancelled-popup-request", "auth/user-cancelled"]);
+// A competing popup can be ignored; a user-closed sign-in popup must be explained.
+const QUIET = new Set(["auth/cancelled-popup-request", "auth/user-cancelled"]);
 
 type Member = { id: string; name: string; email: string; role: string };
 type Invited = { invitation_id: string; project_id: string; email: string; name: string | null; role: string };
@@ -32,13 +32,15 @@ type Props = {
   fb: Fb;
   initialCreating?: boolean;
   showcase?: { enabled: boolean; password: string } | null;
+  authError?: string | null;
+  onClearAuthError?: () => void;
   onShowcaseSignedIn?: (me: Me) => void;
 };
 
 /** `initialCreating`: opened at /signup, so the form starts in "Create account" mode. Creating a login, by email or with
  *  Google, asks for the agreement first (Agree.tsx); signing in to an existing one does not. When `showcase.enabled` is on,
  *  one-click demo accounts appear right underneath the sign-in form so visitors can explore every role immediately. */
-export default function SignIn({ fb, initialCreating = false, showcase = null, onShowcaseSignedIn }: Props) {
+export default function SignIn({ fb, initialCreating = false, showcase = null, authError = null, onClearAuthError, onShowcaseSignedIn }: Props) {
   const [creating, setCreating] = useState(initialCreating);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -50,6 +52,7 @@ export default function SignIn({ fb, initialCreating = false, showcase = null, o
   const [more, setMore] = useState(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { if (authError) setMsg({ ok: false, text: authError }); }, [authError]);
 
   const hasShowcase = !!showcase?.enabled;
   const demoPassword = showcase?.password ?? "";
@@ -66,6 +69,7 @@ export default function SignIn({ fb, initialCreating = false, showcase = null, o
   const blocked = () => { if (!creating || agreed) return false; setMsg(null); setMissed((n) => n + 1); return true; };
 
   async function run(action: () => Promise<unknown>, done?: string) {
+    onClearAuthError?.();
     setBusy("form"); setMsg(null);
     try {
       await action();

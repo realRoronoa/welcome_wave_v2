@@ -26,6 +26,7 @@ type Props = {
 export default function AuthGate({ config, children, onSignedIn, onSignedOut }: Props) {
   const [fb, setFb] = useState<Fb | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  const [authError, setAuthError] = useState<string | null>(null);
   const uid = useRef<string | null>(null);
   const seq = useRef(0); // ignore answers to superseded /me calls
   const sawForm = useRef(false); // the sign-in form was shown on this page, so the next account is a fresh sign-in
@@ -70,6 +71,10 @@ export default function AuthGate({ config, children, onSignedIn, onSignedOut }: 
       m.init(options);
       setTokenSource(m.token);
       setFb(m);
+      // Resolve and surface errors from a mobile/full-page Google sign-in after Firebase returns to this origin.
+      void m.completeGoogleRedirect().catch((error) => {
+        if (alive) setAuthError(errorMessage(error));
+      });
       unsubscribe = m.onUser(async (user) => {
         if (!user && config.showcase?.enabled && getShowcaseToken()) return;
         setIdToken(user ? await user.getIdToken().catch(() => null) : null);
@@ -123,6 +128,8 @@ export default function AuthGate({ config, children, onSignedIn, onSignedOut }: 
         fb={fb}
         initialCreating={/^\/signup\/?$/.test(location.pathname)}
         showcase={config.showcase ?? null}
+        authError={authError}
+        onClearAuthError={() => setAuthError(null)}
         onShowcaseSignedIn={(me) => { sawForm.current = true; enter(me); }}
       />
     );
