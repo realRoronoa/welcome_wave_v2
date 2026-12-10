@@ -72,6 +72,7 @@ class RateLimitSettings(BaseSettings):
     preboarding_per_minute: int = 30
     webhooks_per_minute: int = 60
     client_errors_per_minute: int = 10  # a page load sends at most 5 (frontend/src/report.ts)
+    voice_per_minute: int = 600  # Agora's servers, for every live call at once: a spoken turn is 1 LLM call and a few speech calls
     trusted_hops: int = 0
     max_keys: int = 100_000  # buckets kept; the least recently used go first (a full bucket loses nothing by going)
 
@@ -93,6 +94,8 @@ GROUPS = (
     Group("preboarding", None, re.compile(r"^/api/preboarding(/|$)"), False),
     Group("webhooks", None, re.compile(r"^/webhooks/"), False),
     Group("client_errors", frozenset({"POST"}), re.compile(r"^/api/client-errors/?$"), False),  # no sign-in to charge
+    # Agora's servers call these for live calls (no sign-in: each request carries the session's signed credential)
+    Group("voice", frozenset({"POST"}), re.compile(r"^/api/voice/(llm/chat/completions|tts/audio/speech|tools/[^/]+)/?$"), False),
 )
 DEFAULT = Group("default", None, re.compile(""), True)
 EXEMPT = frozenset({"/health", "/health/ready"})

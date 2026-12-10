@@ -8,4 +8,4 @@ Disallow: /signup
 Disallow: /welcome/
 Disallow: /github/callback
 
-Sitemap: https://welcome-wave-umber.vercel.app/sitemap.xml
+Sitemap: https://139-84-130-43.sslip.io/sitemap.xml

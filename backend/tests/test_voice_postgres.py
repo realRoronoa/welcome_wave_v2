@@ -25,7 +25,7 @@ def test_voice_actions_are_scoped_audited_and_execute_once(store, engine, monkey
     store.add_member(project.id, hire.id)
     settings = Settings(mode="self_hosted", agora_app_id="a" * 32, agora_app_certificate="b" * 32,
                         agora_customer_id="c" * 32, agora_customer_secret="d" * 32,
-                        murf_api_key="e", voice_tool_url="https://voice.example.org")
+                        murf_api_key="e", anthropic_api_key="f", voice_tool_url="https://voice.example.org")
     c = SimpleNamespace(store=store, lifecycle=lc, settings=settings, extras={})
     sid = str(uuid.uuid4())
     store.one("""INSERT INTO voice_sessions(id, org_id, project_id, user_id, onboarding_id, rtc_channel, rtc_uid, status)

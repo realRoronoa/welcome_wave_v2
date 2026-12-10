@@ -126,7 +126,9 @@ class Settings(BaseSettings):
     murf_api_key: str = ""
     murf_voice_id: str = "Matthew"
     murf_locale: str = "en-US"
-    voice_tool_url: str = ""  # public HTTPS origin for Agora's server-to-server custom tools
+    voice_tool_url: str = ""  # public HTTPS origin of this server: Agora calls its voice LLM and speech endpoints there
+    agora_api_base: str = "https://api.agora.io/api/conversational-ai-agent/v2"  # Agora's Conversational AI v2 REST API
+    voice_llm_model: str = ""  # the Claude model that answers in voice calls; empty: claude_model_fast
     # Encrypts the stored Google refresh tokens (any long random string). Self-hosted: generated into DATA_DIR when empty.
     # Required on Google Cloud when Google Calendar is set up (instances share no disk).
     token_encryption_key: str = ""
@@ -304,8 +306,8 @@ class Settings(BaseSettings):
 
     @property
     def voice_ready(self) -> bool:
-        return all((self.agora_app_id, self.agora_app_certificate, self.agora_customer_id,
-                    self.agora_customer_secret, self.murf_api_key, self.voice_tool_url.startswith("https://")))
+        return all((self.agora_app_id, self.agora_app_certificate, self.agora_customer_id, self.agora_customer_secret,
+                    self.murf_api_key, self.anthropic_api_key, self.voice_tool_url.startswith("https://")))
 
     def production_problems(self, serves_http: bool = True) -> list[str]:
         """Settings that would make a production deployment unsafe. Checked at startup (workers do not serve webhooks)."""
