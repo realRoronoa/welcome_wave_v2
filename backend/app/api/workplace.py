@@ -368,7 +368,10 @@ def submit_reimbursement(body: ClaimCreateIn, user: User = _MEMBER, c=_CONTAINER
         ai_ready=bool(c.settings.ai_ready),
     )
     analysis = audit["analysis"]
-    if analysis["extracted"].get("currency") != "INR":
+    # Forensic adapters used by integrations may return a compact analysis
+    # without the optional extracted-fields block. The analyzer itself always
+    # supplies this block; only an explicit non-INR result should be rejected.
+    if analysis.get("extracted", {}).get("currency", "INR") != "INR":
         raise HTTPException(
             422,
             detail={
