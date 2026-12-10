@@ -240,6 +240,8 @@ nobody gets through; `404-ok` means the demo has no such resource, so 404 counts
 | POST | /api/voice/sessions/{session_id}/transcript | no | no | no | own | no | 404-ok; records a turn for the hire's session |
 | POST | /api/voice/sessions/{session_id}/stop | no | no | no | own | no | 404-ok; stops the hire's session and saves its recap |
 | POST | /api/voice/tools/{name} | n/a | n/a | n/a | n/a | n/a | Agora custom tool route: signed, short-lived, session-scoped server credential rather than browser sign-in |
+| POST | /api/voice/llm/chat/completions | n/a | n/a | n/a | n/a | n/a | Agora agent route: signed session-scoped credential, bound to the active hire and voice session |
+| POST | /api/voice/tts/audio/speech | n/a | n/a | n/a | n/a | n/a | Agora speech route: signed session-scoped credential, bound to the active hire and voice session |
 | POST | /api/voice/actions/{action_id}/approve | no | no | no | own | no | 404-ok; explicit confirmation executes only the hire's pending proposal |
 | POST | /api/voice/actions/{action_id}/decline | no | no | no | own | no | 404-ok; declines only the hire's pending proposal |
 | GET | /api/reimbursements/summary | yes | yes | yes | yes | no | caller's company reimbursement allowance, category breakdown and claims; managers and admins also receive the project's review queue |
