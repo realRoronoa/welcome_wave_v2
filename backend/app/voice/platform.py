@@ -22,6 +22,14 @@ FAILURE = "Sorry, I could not answer that just now. Please try again, or ask in 
 TTS_SAMPLE_RATE = 16000
 
 
+class AgoraError(RuntimeError):
+    """Provider failure with a status code; never includes credentials or response bodies."""
+
+    def __init__(self, method: str, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Agora {method}: HTTP {status_code}")
+
+
 def _base(settings) -> str:
     return f"{settings.agora_api_base.rstrip('/')}/projects/{settings.agora_app_id}"
 
@@ -34,7 +42,7 @@ def _auth(settings) -> dict[str, str]:
 def _request(settings, method: str, path: str, body: dict | None = None) -> dict:
     resp = httpx.request(method, _base(settings) + path, headers=_auth(settings), json=body, timeout=20.0)
     if resp.status_code >= 400:
-        raise RuntimeError(f"Agora {method} {path.split('/')[1] if '/' in path else path}: HTTP {resp.status_code}")
+        raise AgoraError(method, resp.status_code)
     return resp.json() if resp.content else {}
 
 
@@ -88,9 +96,20 @@ def start(settings, channel: str, employee_uid: int, credential: str, idempotenc
 
 def status(settings, agent_id: str) -> str:
     """RUNNING while the call is live; STOPPED or FAILED once it has ended (anything else: still starting)."""
-    state = str(_request(settings, "GET", f"/agents/{agent_id}").get("status", "unknown")).upper()
+    try:
+        state = str(_request(settings, "GET", f"/agents/{agent_id}").get("status", "unknown")).upper()
+    except AgoraError as exc:
+        if exc.status_code == 404:
+            return "STOPPED"  # Agora removes agents once they have exited.
+        raise
     return {"STOPPING": "RUNNING", "RECOVERING": "RUNNING"}.get(state, state)
 
 
 def stop(settings, agent_id: str) -> None:
-    _request(settings, "POST", f"/agents/{agent_id}/leave", {})
+    try:
+        _request(settings, "POST", f"/agents/{agent_id}/leave", {})
+    except AgoraError as exc:
+        if exc.status_code != 404:
+            raise
+        # A repeated leave, or an agent that exited while the request was in flight,
+        # has already reached the requested state.

@@ -153,3 +153,52 @@ def test_summary_carries_actions_sources_and_outstanding_work():
     assert summary["sources"][0]["label"] == "validate.py:L20-L22"
     assert summary["completed_actions"][0]["record"]["record_id"] == "m1"
     assert summary["outstanding_actions"][0]["payload"]["system"] == "VPN"
+
+
+@pytest.mark.parametrize('http_status', [200, 404, 401, 403, 429, 500])
+def test_agora_stop_and_status_distinguish_exited_agents_from_provider_failures(monkeypatch, http_status):
+    import httpx
+
+    def request(*args, **kwargs):
+        return httpx.Response(http_status, json={'status': 'RUNNING'})
+
+    monkeypatch.setattr(platform.httpx, 'request', request)
+    settings = Settings(**VOICE_SETTINGS)
+    if http_status in (200, 404):
+        platform.stop(settings, 'existing-agent')
+        assert platform.status(settings, 'existing-agent') == ('RUNNING' if http_status == 200 else 'STOPPED')
+    else:
+        for call in (platform.stop, platform.status):
+            with pytest.raises(platform.AgoraError) as failure:
+                call(settings, 'existing-agent')
+            assert failure.value.status_code == http_status
+
+
+def test_stop_saves_recap_without_a_preflight_and_is_retryable(monkeypatch):
+    from types import SimpleNamespace
+
+    row = {'id': 'session-1', 'project_id': 'project-1', 'rtc_channel': 'channel', 'summary': {}, 'created_at': None,
+           'status': 'active', 'agora_session_id': 'agent-1', 'transcript': [], 'sources': [], 'onboarding_id': None}
+    calls = []
+    store = SimpleNamespace(run=lambda *a, **kw: calls.append('save'), audit=lambda *a: calls.append('audit'))
+    c = SimpleNamespace(settings=Settings(**VOICE_SETTINGS), store=store)
+    user = SimpleNamespace(org_id='org', id='hire')
+    monkeypatch.setattr(voice, '_own', lambda *a: row)
+    monkeypatch.setattr(voice, '_actions', lambda *a: [])
+    monkeypatch.setattr(voice, '_recap', lambda *a: {})
+    monkeypatch.setattr(voice, 'session', lambda *a: {'status': 'ended'})
+    monkeypatch.setattr(platform, 'status', lambda *a: pytest.fail('stop must not depend on status lookup'))
+
+    def unavailable(*args):
+        raise platform.AgoraError('POST', 500)
+
+    monkeypatch.setattr(platform, 'stop', unavailable)
+    with pytest.raises(HTTPException) as failure:
+        voice.stop('session-1', user, c)
+    assert failure.value.status_code == 502 and calls == []
+    monkeypatch.setattr(platform, 'stop', lambda *a: calls.append('leave'))
+    assert voice.stop('session-1', user, c) == {'status': 'ended'}
+    assert calls == ['leave', 'save', 'audit']
+    row['status'] = 'ended'
+    assert voice.stop('session-1', user, c)['status'] == 'ended'
+    assert calls == ['leave', 'save', 'audit']  # no duplicate termination or recap

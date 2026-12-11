@@ -59,6 +59,8 @@ export default function Voice() {
   const mic = useRef<IMicrophoneAudioTrack | null>(null);
   const remoteAudio = useRef<IRemoteAudioTrack | null>(null);
   const current = useRef<Prepared | null>(null);
+  const pendingStop = useRef<string | null>(null);
+  const stopping = useRef(false);
   const activeProject = useRef<string | null>(project.id);
   const seen = useRef(new Set<string>());
   const refreshAvailability = useCallback(async () => {
@@ -81,7 +83,9 @@ export default function Voice() {
     return () => {
       activeProject.current = null;
       document.removeEventListener("visibilitychange", onVisible);
-      if (current.current) void api(`/voice/sessions/${current.current.id}/stop`, { method: "POST", keepalive: true }).catch(() => {});
+      const ending = pendingStop.current ?? current.current?.id;
+      if (ending) void api(`/voice/sessions/${ending}/stop`, { method: "POST", keepalive: true }).catch(() => {});
+      pendingStop.current = null;
       void release();
     };
   }, [project.id, refreshAvailability]);
@@ -89,7 +93,7 @@ export default function Voice() {
   useEffect(() => {
     if (!saved?.id || phase !== "live") return;
     const timer = window.setInterval(() => {
-      api<Saved>(`/voice/sessions/${saved.id}`).then(setSaved).catch(() => {});
+      api<Saved>(`/voice/sessions/${saved.id}`).then(next => { if (!stopping.current && current.current?.id === next.id) setSaved(next); }).catch(() => {});
       setLevels([mic.current?.getVolumeLevel() ?? 0, remoteAudio.current?.getVolumeLevel() ?? 0]);
     }, 1600);
     return () => window.clearInterval(timer);
@@ -99,6 +103,7 @@ export default function Voice() {
     if (!saved?.id || phase !== "live") return;
     const timer = window.setInterval(() => {
       api<Saved>(`/voice/sessions/${saved.id}/sync`, { method: "POST" }).then(next => {
+        if (stopping.current || current.current?.id !== next.id) return;
         setSaved(next);
         if (next.status === "failed" || next.status === "ended") {
           setStatus(next.status === "failed" ? "Assistant disconnected" : "Conversation saved");
@@ -170,7 +175,7 @@ export default function Voice() {
   }
 
   async function start() {
-    if (phase !== "idle" && phase !== "error") return;
+    if (pendingStop.current || stopping.current || (phase !== "idle" && phase !== "error")) return;
     setError(""); setTranscriptNotice(""); setPhase("starting"); setStatus("Requesting microphone access"); setSaved(null); setTurns([]); seen.current.clear();
     let prepared: Prepared | null = null;
     try {
@@ -223,15 +228,25 @@ export default function Voice() {
   }
 
   async function stop(done = "Conversation saved") {
-    if (!current.current) return;
-    setPhase("stopping"); setStatus("Saving the conversation");
-    const id = current.current.id;
+    const id = pendingStop.current ?? current.current?.id;
+    if (!id || stopping.current) return;
+    pendingStop.current = id;
+    stopping.current = true;
+    const projectId = activeProject.current;
+    setError(""); setPhase("stopping"); setStatus("Saving the conversation");
+    // Close the microphone immediately, including when the provider is unreachable.
+    const cleanup = release();
     try {
       const result = await api<Saved>(`/voice/sessions/${id}/stop`, { method: "POST" });
+      if (activeProject.current !== projectId) return;
+      pendingStop.current = null;
       setSaved(result); setHistory(v => [result, ...v.filter(x => x.id !== id)]);
       setPhase("idle"); setStatus(done);
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not stop the session"); setPhase("error"); }
-    finally { await release(); }
+    } catch (e) {
+      if (activeProject.current !== projectId) return;
+      setError(e instanceof Error ? e.message : "Could not stop the session"); setStatus("Audio disconnected. Retry ending the conversation to save it."); setPhase("error");
+    }
+    finally { await cleanup; stopping.current = false; }
   }
 
   async function decide(action: Action, approve: boolean) {
@@ -264,7 +279,7 @@ export default function Voice() {
         {error && <p className="voice-error" role="alert">{error}</p>}
         {transcriptNotice && phase === "live" && <p className="voice-transcript-notice" role="status">{transcriptNotice}</p>}
         <div className="voice-controls">
-          {phase === "live" ? <><button className="voice-secondary" onClick={() => { void mic.current?.setEnabled(muted); setMuted(!muted); }}>{muted ? "Unmute" : "Mute"}</button>
+          {pendingStop.current ? <button className="voice-end" disabled={phase === "stopping"} onClick={() => { void stop(); }}>{phase === "stopping" ? "Saving…" : "Retry ending conversation"}</button> : phase === "live" ? <><button className="voice-secondary" onClick={() => { void mic.current?.setEnabled(muted); setMuted(!muted); }}>{muted ? "Unmute" : "Mute"}</button>
             <button className="voice-end" onClick={() => { void stop(); }}>End conversation</button></> :
             <button className="voice-start" onClick={start} disabled={available !== true || phase === "starting" || phase === "stopping"}>
               {phase === "starting" ? "Connecting…" : "Start conversation"}</button>}

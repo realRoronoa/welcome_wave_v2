@@ -196,8 +196,9 @@ def stop(session_id: str, user: User = Depends(current_user), c=Depends(containe
         return _public(row, _actions(c, session_id))
     if row["status"] in {"active", "starting"} and row["agora_session_id"]:
         try:
-            if platform.status(c.settings, row["agora_session_id"]).upper() not in {"STOPPED", "FAILED"}:
-                platform.stop(c.settings, row["agora_session_id"])
+            # Leave directly: a failed status lookup must not prevent termination.
+            # The adapter treats an already-removed agent as successfully stopped.
+            platform.stop(c.settings, row["agora_session_id"])
         except Exception as exc:
             log.warning("voice stop failed", extra={"extra_fields": {"session_id": session_id, "error_type": type(exc).__name__}})
             raise HTTPException(502, "Agora did not confirm that the session stopped. Try again.") from None
