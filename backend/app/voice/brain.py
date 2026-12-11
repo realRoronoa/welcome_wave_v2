@@ -17,11 +17,18 @@ import httpx
 
 from app.agents.core.llm import embed_data
 from app.agents.core.prompts import UNTRUSTED
+from app.agents.core.providers import claude_endpoints, failover_status
 
 log = logging.getLogger("voice")
 MAX_ROUNDS = 4  # tool rounds per spoken turn
 MAX_TOKENS = 400  # a spoken answer is short
 HOLD_ON = "One moment, let me check. "
+
+
+class ProviderError(RuntimeError):
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"Claude HTTP {status}")
 
 SYSTEM = (
     "You are Welcome Wave Voice, a concise enterprise onboarding assistant speaking with a new employee. "
@@ -87,6 +94,7 @@ def claude_messages(messages: list[dict]) -> list[dict]:
 
 class Brain:
     def __init__(self, settings, http: httpx.Client | None = None):
+        self.endpoints = claude_endpoints(settings)
         base = (settings.anthropic_base_url or "https://api.anthropic.com").strip().rstrip("/")
         self.url = (base[:-3] if base.endswith("/v1") else base) + "/v1/messages"
         self.key = settings.anthropic_api_key.strip()
@@ -94,17 +102,31 @@ class Brain:
         self.http = http or httpx.Client(timeout=httpx.Timeout(30.0, connect=10.0))
 
     def _stream(self, messages: list[dict]) -> Iterator[tuple[str, object]]:
+        emitted = False
+        for index, (base, key) in enumerate(self.endpoints):
+            try:
+                for item in self._stream_once(messages, base + "/v1/messages", key):
+                    emitted = True
+                    yield item
+                return
+            except (ProviderError, httpx.TransportError) as exc:
+                # Never replay a response after any text has been spoken or a tool result emitted.
+                retryable = not isinstance(exc, ProviderError) or failover_status(exc.status)
+                if emitted or not retryable or index + 1 == len(self.endpoints):
+                    raise RuntimeError("Voice model provider unavailable") from None
+
+    def _stream_once(self, messages: list[dict], url: str, key: str) -> Iterator[tuple[str, object]]:
         """One Claude call. Yields ("text", str) as it is written, then ("done", (stop_reason, content_blocks))."""
         payload = {"model": self.model, "max_tokens": MAX_TOKENS, "system": SYSTEM, "tools": TOOLS,
                    "messages": messages, "stream": True}
-        headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
         blocks: list[dict] = []
         partial: dict[int, str] = {}
         stop_reason = None
-        with self.http.stream("POST", self.url, json=payload, headers=headers) as resp:
+        with self.http.stream("POST", url, json=payload, headers=headers) as resp:
             if resp.status_code >= 400:
                 resp.read()
-                raise RuntimeError(f"Claude HTTP {resp.status_code}")
+                raise ProviderError(resp.status_code)
             for line in resp.iter_lines():
                 if not line.startswith("data:"):
                     continue

@@ -237,3 +237,17 @@ def test_showcase_demo_login_and_voice_readiness_outside_demo_mode(monkeypatch, 
     finally:
         showcase._login_attempts.hits.clear()
         get_settings.cache_clear()
+
+
+def test_independent_gateway_fallback_keeps_credentials_on_their_own_hosts():
+    seen = []
+    def handle(req):
+        seen.append((req.url.host, req.headers['x-api-key']))
+        if req.url.host == 'primary.example':
+            return httpx.Response(429, json={})
+        return httpx.Response(200, json={'content': [{'type': 'tool_use', 'name': FINAL, 'input': {'answer': 'ok', 'score': 9}}]})
+    settings = Settings(_env_file=None, anthropic_api_key='primary-test', anthropic_base_url='https://primary.example',
+                        anthropic_fallback_api_key='backup-test', anthropic_fallback_base_url='https://backup.example/v1')
+    llm = ClaudeLLM(settings, client=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert llm.structured('hello', _Out).answer == 'ok'
+    assert seen == [('primary.example', 'primary-test'), ('backup.example', 'backup-test')]

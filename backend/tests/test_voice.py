@@ -202,3 +202,31 @@ def test_stop_saves_recap_without_a_preflight_and_is_retryable(monkeypatch):
     row['status'] = 'ended'
     assert voice.stop('session-1', user, c)['status'] == 'ended'
     assert calls == ['leave', 'save', 'audit']  # no duplicate termination or recap
+
+
+def test_voice_gateway_fallback_does_not_replay_partial_speech():
+    import httpx
+    from app.voice import brain
+    seen = []
+    settings = Settings(**VOICE_SETTINGS, anthropic_fallback_api_key='backup-test', anthropic_fallback_base_url='https://backup.example')
+    def handle(req):
+        seen.append(req.url.host)
+        if len(seen) == 1:
+            return httpx.Response(503, json={})
+        return httpx.Response(200, content=_claude_sse([
+            {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'Hello'}},
+            {'type': 'message_delta', 'delta': {'stop_reason': 'end_turn'}}]))
+    b = brain.Brain(settings, http=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert ''.join(b.reply([{'role': 'user', 'content': 'hi'}], lambda *a: {})) == 'Hello'
+    assert seen == ['api.anthropic.com', 'backup.example']
+    def partial(*args):
+        yield 'text', 'Already spoken'
+        raise brain.ProviderError(503)
+    seen.clear()
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(b, '_stream_once', partial)
+    stream = b._stream([])
+    assert next(stream) == ('text', 'Already spoken')
+    with pytest.raises(RuntimeError):
+        next(stream)
+    monkey.undo()

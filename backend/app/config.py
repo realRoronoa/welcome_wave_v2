@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     model_fallback: str = "gemini-3.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash"
     anthropic_api_key: str = ""  # optional: Claude / Anthropic-compatible API key (primary text/code model when set)
     anthropic_base_url: str = "https://api.anthropic.com"
+    anthropic_fallback_api_key: str = ""  # optional independent gateway, server-side only
+    anthropic_fallback_base_url: str = ""  # required with the fallback key; do not guess where to send it
     claude_model_fast: str = "claude-haiku-4-5-20251001"
     claude_model_smart: str = "claude-sonnet-4-5-20250929"
     claude_model_fallback: str = "claude-sonnet-4-6,claude-haiku-4-5-20251001"

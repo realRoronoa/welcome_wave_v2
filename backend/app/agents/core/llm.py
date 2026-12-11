@@ -550,14 +550,32 @@ class ClaudeLLM:
         }
 
     def _post(self, payload: dict, timeout_s: float) -> dict:
-        resp = self.http.post(f"{self.base_url}/v1/messages", headers=self._headers(), json=payload,
-                              timeout=max(2.0, float(timeout_s)))
-        if resp.status_code >= 400:
-            err = LLMError(f"Claude HTTP {resp.status_code}")
-            err.code = resp.status_code  # type: ignore[attr-defined]
-            err.response = resp  # type: ignore[attr-defined]
-            raise err
-        return resp.json()
+        import httpx
+
+        from app.agents.core.providers import claude_endpoints, failover_status
+
+        deadline = time.monotonic() + float(timeout_s)
+        endpoints = claude_endpoints(self.settings)
+        for index, (base, key) in enumerate(endpoints):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise LLMError("Claude request deadline exceeded")
+            headers = {**self._headers(), "x-api-key": key}
+            try:
+                resp = self.http.post(f"{base}/v1/messages", headers=headers, json=payload, timeout=left)
+            except httpx.TransportError:
+                if index + 1 < len(endpoints):
+                    continue
+                raise LLMError("Claude provider connection failed") from None
+            if resp.status_code >= 400:
+                if index + 1 < len(endpoints) and failover_status(resp.status_code):
+                    continue
+                err = LLMError(f"Claude HTTP {resp.status_code}")
+                err.code = resp.status_code  # type: ignore[attr-defined]
+                err.response = resp  # type: ignore[attr-defined]
+                raise err
+            return resp.json()
+        raise LLMError("No Claude provider configured")
 
     def _call(self, model: str, prompt: str, schema: type[T], media, system: str | None, timeout_s: float | None = None) -> T:
         if media:
