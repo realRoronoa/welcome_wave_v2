@@ -38,6 +38,7 @@ function voiceError(e: unknown): string {
 
 const actionLabel: Record<string, string> = {
   access_request: "Access request", kt_request: "KT session request", onboarding_task: "Onboarding task",
+  leave_request: "Time off request",
 };
 
 export default function Voice() {

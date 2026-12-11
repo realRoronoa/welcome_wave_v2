@@ -230,3 +230,22 @@ def test_voice_gateway_fallback_does_not_replay_partial_speech():
     with pytest.raises(RuntimeError):
         next(stream)
     monkey.undo()
+
+
+def test_voice_can_propose_leave_but_only_in_a_checked_shape():
+    from app.voice import brain
+
+    tool = next(t for t in brain.TOOLS if t["name"] == "requestLeave")
+    assert set(tool["input_schema"]["required"]) == {"leave_type", "start_date", "end_date"}
+    assert "PROPOSE" in tool["description"] and "Never say leave is approved" in tool["description"]
+    assert voice.TOOL_FIELDS >= {"leave_type", "start_date", "end_date", "reason"}
+
+    ok = voice._leave_payload(voice.ToolIn(leave_type="Annual", start_date="2027-01-04", end_date="2027-01-05", reason=" trip "))
+    assert ok == {"leave_type": "annual", "start_date": "2027-01-04", "end_date": "2027-01-05", "reason": "trip"}
+    for bad in (voice.ToolIn(leave_type="paid", start_date="2027-01-04", end_date="2027-01-04"),
+                voice.ToolIn(leave_type="sick", start_date="next monday", end_date="2027-01-04"),
+                voice.ToolIn(leave_type="annual", start_date="2027-01-05", end_date="2027-01-04"),
+                voice.ToolIn(leave_type="annual", start_date="2027-01-04")):
+        with pytest.raises(HTTPException) as refused:
+            voice._leave_payload(bad)
+        assert refused.value.status_code == 422

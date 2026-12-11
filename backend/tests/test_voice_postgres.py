@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -43,10 +44,14 @@ def test_voice_actions_are_scoped_audited_and_execute_once(store, engine, monkey
     assert grounded["citations"] == [citation]
     assert store.one("SELECT sources FROM voice_sessions WHERE id = :s", s=sid)["sources"] == [citation]
 
+    leave_start = date.today() + timedelta(days=60)
+    leave_start += timedelta(days=(7 - leave_start.weekday()) % 7)  # a Monday: two business days, past any notice rule
     specs = [
         ("createAccessRequest", voice.ToolIn(system="VPN", tool_call_id="call-access"), "requested"),
         ("requestKTSession", voice.ToolIn(topic="Validation rules", tool_call_id="call-kt"), "unscheduled"),
         ("createOnboardingTask", voice.ToolIn(title="Read validation", description="Review the implementation", tool_call_id="call-task"), "proposed"),
+        ("requestLeave", voice.ToolIn(leave_type="annual", start_date=leave_start.isoformat(), end_date=(leave_start + timedelta(days=1)).isoformat(),
+                                      tool_call_id="call-leave"), "pending"),
     ]
     for name, body, expected in specs:
         first = voice.tool_call(name, body, bearer, c)
@@ -59,8 +64,8 @@ def test_voice_actions_are_scoped_audited_and_execute_once(store, engine, monkey
         done = voice.approve(first["action_id"], voice.DecideIn(confirm=True), hire, c)
         assert done["result"]["record_id"] and done["result"]["status"] == expected
         assert voice.approve(first["action_id"], voice.DecideIn(confirm=True), hire, c) == done
-    assert len(voice._actions(c, sid)) == 3
-    assert len(store.rows("SELECT id FROM voice_actions WHERE voice_session_id = :s AND status = 'completed'", s=sid)) == 3
+    assert len(voice._actions(c, sid)) == 4
+    assert len(store.rows("SELECT id FROM voice_actions WHERE voice_session_id = :s AND status = 'completed'", s=sid)) == 4
     assert store.rows("SELECT action FROM audit_log WHERE action = 'voice.action.completed'")
 
     other, _other_project, _hire, _ob, _program2, _team2 = _program(store, lc, "voice_other")

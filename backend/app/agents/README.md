@@ -32,6 +32,7 @@ app/agents/
 ├── core/                    what every agent shares; it imports no agent
 │   ├── deps.py              Deps: everything an agent may touch (the allowlist)
 │   ├── llm.py               the model port (GeminiLLM, OfflineLLM, FakeLLM, NoLLM) and embed_data
+│   ├── providers.py         the Claude gateways in order (primary, then the optional fallback) and when to fail over
 │   ├── prompts.py           every system prompt, each with UNTRUSTED
 │   ├── schemas.py           what a model must return (drafts) and the shapes agents hand on
 │   ├── runtime.py           the agent loop run_agent (a think ⇄ act subgraph), the tool registry, budgets, traces

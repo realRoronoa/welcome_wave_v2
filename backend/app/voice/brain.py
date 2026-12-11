@@ -11,6 +11,7 @@ import json
 import logging
 import time
 import uuid
+from datetime import date
 from collections.abc import Callable, Iterator
 
 import httpx
@@ -39,7 +40,8 @@ SYSTEM = (
     "For any change, say exactly what you propose, then call the matching proposal tool. A proposal tool returns "
     "confirmation_required: tell the employee to approve it in the Welcome Wave app. Never say an action succeeded until a "
     "tool result gives a record ID and status. An access request is not access granted. A KT request is not a confirmed "
-    "booking. If a tool returns status unavailable, say you cannot answer that right now and suggest asking in the "
+    "booking. A leave request is not approved leave: the employee confirms it in the app and a manager decides. Before "
+    "calling requestLeave, turn the dates the employee says into exact YYYY-MM-DD dates from today's date and read them back. If a tool returns status unavailable, say you cannot answer that right now and suggest asking in the "
     "Welcome Wave app. Never guess. " + UNTRUSTED
 )
 
@@ -65,6 +67,13 @@ TOOLS = [
     _tool("createOnboardingTask", "PROPOSE a follow-up onboarding task; the person must approve it. Never claim it is complete.",
           {"title": _str("Task title, 1 to 200 characters"), "description": _str("What to learn or do, at most 1000 characters")},
           ["title", "description"]),
+    _tool("requestLeave", "PROPOSE time off (a holiday, personal day or sick leave); the employee confirms it in the Welcome Wave "
+          "app, the Time off rules then apply, and a manager decides. Never say leave is approved or booked.",
+          {"leave_type": {"type": "string", "enum": ["annual", "personal", "sick"],
+                          "description": "annual for a holiday or vacation, personal for a personal day, sick for illness"},
+           "start_date": _str("First day off, as YYYY-MM-DD"), "end_date": _str("Last day off, as YYYY-MM-DD (the same day for one day)"),
+           "reason": _str("Optional short reason, at most 500 characters")},
+          ["leave_type", "start_date", "end_date"]),
 ]
 TOOL_NAMES = {t["name"] for t in TOOLS}
 
@@ -117,7 +126,7 @@ class Brain:
 
     def _stream_once(self, messages: list[dict], url: str, key: str) -> Iterator[tuple[str, object]]:
         """One Claude call. Yields ("text", str) as it is written, then ("done", (stop_reason, content_blocks))."""
-        payload = {"model": self.model, "max_tokens": MAX_TOKENS, "system": SYSTEM, "tools": TOOLS,
+        payload = {"model": self.model, "max_tokens": MAX_TOKENS, "system": f"{SYSTEM}\nToday is {date.today():%A %Y-%m-%d}.", "tools": TOOLS,
                    "messages": messages, "stream": True}
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
         blocks: list[dict] = []

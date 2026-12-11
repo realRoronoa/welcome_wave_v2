@@ -266,7 +266,32 @@ class ToolIn(BaseModel):
     topic: str | None = Field(None, max_length=200)
     title: str | None = Field(None, max_length=200)
     description: str | None = Field(None, max_length=1000)
+    leave_type: str | None = Field(None, max_length=20)
+    start_date: str | None = Field(None, max_length=20)
+    end_date: str | None = Field(None, max_length=20)
+    reason: str | None = Field(None, max_length=500)
     tool_call_id: str | None = Field(None, min_length=1, max_length=200)
+
+
+TOOL_FIELDS = frozenset({"question", "system", "topic", "title", "description", "leave_type", "start_date", "end_date", "reason"})
+LEAVE_TYPES = ("annual", "personal", "sick")
+
+
+def _leave_payload(body: "ToolIn") -> dict:
+    """The proposal as the employee will see it. Only the shape is checked here; the Time off rules (notice, balance,
+    overlap, squad coverage) run when the employee confirms, exactly as on the Time off page."""
+    leave_type = _needed(body.leave_type, "leave_type").lower()
+    if leave_type not in LEAVE_TYPES:
+        raise HTTPException(422, "leave_type must be annual, personal or sick")
+    try:
+        start = date.fromisoformat(_needed(body.start_date, "start_date"))
+        end = date.fromisoformat(_needed(body.end_date, "end_date"))
+    except ValueError:
+        raise HTTPException(422, "Dates must be YYYY-MM-DD") from None
+    if end < start:
+        raise HTTPException(422, "end_date must be on or after start_date")
+    return {"leave_type": leave_type, "start_date": start.isoformat(), "end_date": end.isoformat(),
+            "reason": (body.reason or "").strip()[:500]}
 
 
 def _needed(value: str | None, label: str) -> str:
@@ -310,11 +335,14 @@ def _run_tool(c, user: User, row: dict, name: str, body: ToolIn):
                         s=session_id, sources=json.dumps(sources, default=str))
         return {"status": result.get("status"), "answer": result.get("answer"), "citations": citations,
                 "kt_clips": kt_clips}
-    kind = {"createAccessRequest": "access_request", "requestKTSession": "kt_request", "createOnboardingTask": "onboarding_task"}[name]
+    kind = {"createAccessRequest": "access_request", "requestKTSession": "kt_request", "createOnboardingTask": "onboarding_task",
+            "requestLeave": "leave_request"}[name]
     if kind == "access_request":
         payload = {"system": _needed(body.system, "system")}
     elif kind == "kt_request":
         payload = {"topic": _needed(body.topic, "topic")}
+    elif kind == "leave_request":
+        payload = _leave_payload(body)
     else:
         payload = {"title": _needed(body.title, "title"), "description": _needed(body.description, "description")}
     call_id = _needed(body.tool_call_id, "tool_call_id")
@@ -343,7 +371,7 @@ def llm(body: ChatIn, authorization: str | None = Header(default=None), c=Depend
 
     def run_tool(name: str, args: dict, call_id: str) -> dict:
         _set_tenant(org_id)  # the stream runs outside the request's context
-        fields = {k: v for k, v in args.items() if k in {"question", "system", "topic", "title", "description"}}
+        fields = {k: v for k, v in args.items() if k in TOOL_FIELDS}
         return _run_tool(c, user, row, name, ToolIn(**fields, tool_call_id=call_id[:200]))
 
     def stream():
@@ -440,6 +468,14 @@ def _execute(c, user: User, row: dict, action: dict) -> dict:
             raise RuntimeError("KT request not created")
         c.store.audit(user.org_id, user.id, "meeting.created", meeting.id, {"source": "voice", "provider": "manual"})
         return {"record_id": meeting.id, "status": "unscheduled", "title": meeting.title}
+    if action["kind"] == "leave_request":
+        from app.api import workplace  # the Time off route itself: every leave rule applies, and managers are notified
+
+        created = workplace.request_leave(workplace.LeaveCreateIn(
+            project_id=str(row["project_id"]), leave_type=payload["leave_type"], start_date=payload["start_date"],
+            end_date=payload["end_date"], reason=payload.get("reason") or "Requested by voice"), user, c)
+        return {"record_id": str(created["id"]), "status": created.get("status", "pending"),
+                "leave_type": payload["leave_type"], "start_date": payload["start_date"], "end_date": payload["end_date"]}
     task = ProposedTask(title=payload["title"], description=payload["description"], kind="learn",
                         due_in_days=7, source="plan")
     created = c.store.create_tasks(ob_id, [task], date.today())[0]
