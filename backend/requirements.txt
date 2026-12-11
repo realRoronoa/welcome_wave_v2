@@ -6,7 +6,7 @@ pydantic[email]~=2.14
 pydantic-settings~=2.16
 python-multipart~=0.0.32
 langgraph~=1.2
-langgraph-checkpoint-postgres~=3.2
+langgraph-checkpoint-postgres>=3.3,<4  # uses patched meteorjson instead of vulnerable orjson
 psycopg[binary,pool]~=3.3
 sqlalchemy~=2.1
 pgvector~=0.5
@@ -19,4 +19,4 @@ agora-agents==3.0.0a4  # Agora Conversational AI Platform preview; Murf Falcon a
 PyJWT[crypto]~=2.15
 pypdf>=6.21.4,<7  # 6.21.4 fixes 14 advisories in which a crafted PDF hangs or exhausts the parser
 python-docx~=1.2
-langsmith~=0.14
+langsmith>=0.16.12,<1  # uses patched meteorjson instead of vulnerable orjson
