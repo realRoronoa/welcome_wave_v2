@@ -249,3 +249,16 @@ def test_voice_can_propose_leave_but_only_in_a_checked_shape():
         with pytest.raises(HTTPException) as refused:
             voice._leave_payload(bad)
         assert refused.value.status_code == 422
+
+
+def test_voice_can_propose_a_squad_message_but_only_as_a_proposal():
+    from app.voice import brain
+
+    tool = next(t for t in brain.TOOLS if t["name"] == "postSquadMessage")
+    assert set(tool["input_schema"]["required"]) == {"channel", "message"}
+    assert "PROPOSE" in tool["description"] and "Never say the message was sent" in tool["description"]
+    assert voice.TOOL_FIELDS >= {"channel", "message"}
+    for bad in (voice.ToolIn(message="hi"), voice.ToolIn(channel="general", message="   ")):
+        with pytest.raises(HTTPException) as refused:
+            voice._squad_message_payload(None, None, "p", bad)
+        assert refused.value.status_code == 422

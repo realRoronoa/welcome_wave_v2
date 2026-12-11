@@ -270,10 +270,13 @@ class ToolIn(BaseModel):
     start_date: str | None = Field(None, max_length=20)
     end_date: str | None = Field(None, max_length=20)
     reason: str | None = Field(None, max_length=500)
+    channel: str | None = Field(None, max_length=80)
+    message: str | None = Field(None, max_length=1000)
     tool_call_id: str | None = Field(None, min_length=1, max_length=200)
 
 
-TOOL_FIELDS = frozenset({"question", "system", "topic", "title", "description", "leave_type", "start_date", "end_date", "reason"})
+TOOL_FIELDS = frozenset({"question", "system", "topic", "title", "description", "leave_type", "start_date", "end_date", "reason",
+                         "channel", "message"})
 LEAVE_TYPES = ("annual", "personal", "sick")
 
 
@@ -292,6 +295,28 @@ def _leave_payload(body: "ToolIn") -> dict:
         raise HTTPException(422, "end_date must be on or after start_date")
     return {"leave_type": leave_type, "start_date": start.isoformat(), "end_date": end.isoformat(),
             "reason": (body.reason or "").strip()[:500]}
+
+
+def _squad_rooms(c, user: User, project_id: str) -> list[dict]:
+    """The squad chat rooms (project and team channels, not DMs) this employee may post in: the same squad lock as the
+    Squad chat page."""
+    from app.api import workplace
+
+    workplace._ensure_default_channels(c, user.org_id, project_id)
+    return [ch for ch in workplace.ws.list_channels(c.store, user.org_id, project_id)
+            if ch.get("kind") in {"project", "team"} and workplace._user_allowed_in_channel(c, user, ch)]
+
+
+def _squad_message_payload(c, user: User, project_id: str, body: "ToolIn") -> dict:
+    """The message exactly as it will be posted, in a room this employee may post in. Raises LookupError (with the room
+    names the model may offer) when the named room is not one of them."""
+    wanted = _needed(body.channel, "channel").lstrip("#").strip().lower()
+    text = " ".join(_needed(body.message, "message").split())[:1000]
+    rooms = _squad_rooms(c, user, project_id)
+    room = next((r for r in rooms if wanted in {str(r.get("name") or "").lower(), str(r.get("slug") or "").lower()}), None)
+    if room is None:
+        raise LookupError([str(r.get("name")) for r in rooms])
+    return {"channel_id": str(room["id"]), "channel_name": str(room["name"]), "message": text}
 
 
 def _needed(value: str | None, label: str) -> str:
@@ -336,13 +361,19 @@ def _run_tool(c, user: User, row: dict, name: str, body: ToolIn):
         return {"status": result.get("status"), "answer": result.get("answer"), "citations": citations,
                 "kt_clips": kt_clips}
     kind = {"createAccessRequest": "access_request", "requestKTSession": "kt_request", "createOnboardingTask": "onboarding_task",
-            "requestLeave": "leave_request"}[name]
+            "requestLeave": "leave_request", "postSquadMessage": "squad_message"}[name]
     if kind == "access_request":
         payload = {"system": _needed(body.system, "system")}
     elif kind == "kt_request":
         payload = {"topic": _needed(body.topic, "topic")}
     elif kind == "leave_request":
         payload = _leave_payload(body)
+    elif kind == "squad_message":
+        try:
+            payload = _squad_message_payload(c, user, str(row["project_id"]), body)
+        except LookupError as missing:
+            return {"status": "unavailable", "message": "No squad chat room by that name that this employee may post in.",
+                    "rooms": missing.args[0]}
     else:
         payload = {"title": _needed(body.title, "title"), "description": _needed(body.description, "description")}
     call_id = _needed(body.tool_call_id, "tool_call_id")
@@ -476,6 +507,11 @@ def _execute(c, user: User, row: dict, action: dict) -> dict:
             end_date=payload["end_date"], reason=payload.get("reason") or "Requested by voice"), user, c)
         return {"record_id": str(created["id"]), "status": created.get("status", "pending"),
                 "leave_type": payload["leave_type"], "start_date": payload["start_date"], "end_date": payload["end_date"]}
+    if action["kind"] == "squad_message":
+        from app.api import workplace  # the Squad chat route itself: the squad lock is checked again, mentions notify
+
+        posted = workplace.post_channel_message(payload["channel_id"], workplace.MessageCreateIn(body=payload["message"]), user, c)
+        return {"record_id": str(posted["id"]), "status": "posted", "channel": payload["channel_name"]}
     task = ProposedTask(title=payload["title"], description=payload["description"], kind="learn",
                         due_in_days=7, source="plan")
     created = c.store.create_tasks(ob_id, [task], date.today())[0]

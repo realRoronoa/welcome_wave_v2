@@ -41,7 +41,7 @@ SYSTEM = (
     "confirmation_required: tell the employee to approve it in the Welcome Wave app. Never say an action succeeded until a "
     "tool result gives a record ID and status. An access request is not access granted. A KT request is not a confirmed "
     "booking. A leave request is not approved leave: the employee confirms it in the app and a manager decides. Before "
-    "calling requestLeave, turn the dates the employee says into exact YYYY-MM-DD dates from today's date and read them back. If a tool returns status unavailable, say you cannot answer that right now and suggest asking in the "
+    "calling requestLeave, turn the dates the employee says into exact YYYY-MM-DD dates from today's date and read them back. A squad chat message is posted only after the employee approves it in the app, under their name: before calling postSquadMessage, read the exact message and room back. If a tool returns status unavailable, say you cannot answer that right now and suggest asking in the "
     "Welcome Wave app. Never guess. " + UNTRUSTED
 )
 
@@ -74,6 +74,12 @@ TOOLS = [
            "start_date": _str("First day off, as YYYY-MM-DD"), "end_date": _str("Last day off, as YYYY-MM-DD (the same day for one day)"),
            "reason": _str("Optional short reason, at most 500 characters")},
           ["leave_type", "start_date", "end_date"]),
+    _tool("postSquadMessage", "PROPOSE a message in one of the employee's Squad chat rooms, posted under their name only after "
+          "they approve it in the Welcome Wave app. If the room is not found, the result lists the rooms they can post in. "
+          "Never say the message was sent until a tool result gives a record ID.",
+          {"channel": _str("Room name, such as general, ship-log or the squad's room, without #"),
+           "message": _str("The exact message to post, as the employee asked, at most 1000 characters")},
+          ["channel", "message"]),
 ]
 TOOL_NAMES = {t["name"] for t in TOOLS}
 

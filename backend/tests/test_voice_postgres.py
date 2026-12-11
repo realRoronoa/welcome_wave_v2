@@ -52,6 +52,7 @@ def test_voice_actions_are_scoped_audited_and_execute_once(store, engine, monkey
         ("createOnboardingTask", voice.ToolIn(title="Read validation", description="Review the implementation", tool_call_id="call-task"), "proposed"),
         ("requestLeave", voice.ToolIn(leave_type="annual", start_date=leave_start.isoformat(), end_date=(leave_start + timedelta(days=1)).isoformat(),
                                       tool_call_id="call-leave"), "pending"),
+        ("postSquadMessage", voice.ToolIn(channel="#General", message="I will push the fix by 5 pm", tool_call_id="call-chat"), "posted"),
     ]
     for name, body, expected in specs:
         first = voice.tool_call(name, body, bearer, c)
@@ -64,8 +65,13 @@ def test_voice_actions_are_scoped_audited_and_execute_once(store, engine, monkey
         done = voice.approve(first["action_id"], voice.DecideIn(confirm=True), hire, c)
         assert done["result"]["record_id"] and done["result"]["status"] == expected
         assert voice.approve(first["action_id"], voice.DecideIn(confirm=True), hire, c) == done
-    assert len(voice._actions(c, sid)) == 4
-    assert len(store.rows("SELECT id FROM voice_actions WHERE voice_session_id = :s AND status = 'completed'", s=sid)) == 4
+    assert len(voice._actions(c, sid)) == 5
+    assert len(store.rows("SELECT id FROM voice_actions WHERE voice_session_id = :s AND status = 'completed'", s=sid)) == 5
+    posted = store.rows("SELECT body, sender_id FROM team_messages WHERE body = 'I will push the fix by 5 pm'")
+    assert len(posted) == 1 and str(posted[0]["sender_id"]) == str(hire.id)
+    missing = voice.tool_call("postSquadMessage", voice.ToolIn(channel="no-such-room", message="hi", tool_call_id="call-missing"), bearer, c)
+    assert missing["status"] == "unavailable" and "general" in missing["rooms"]
+    assert len(voice._actions(c, sid)) == 5  # nothing proposed for a room the employee cannot post in
     assert store.rows("SELECT action FROM audit_log WHERE action = 'voice.action.completed'")
 
     other, _other_project, _hire, _ob, _program2, _team2 = _program(store, lc, "voice_other")

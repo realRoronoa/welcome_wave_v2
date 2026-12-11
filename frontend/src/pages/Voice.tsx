@@ -39,6 +39,7 @@ function voiceError(e: unknown): string {
 const actionLabel: Record<string, string> = {
   access_request: "Access request", kt_request: "KT session request", onboarding_task: "Onboarding task",
   leave_request: "Time off request",
+  squad_message: "Squad chat message",
 };
 
 export default function Voice() {
@@ -294,7 +295,7 @@ export default function Voice() {
             <div className="voice-empty"><span>“</span><p>Ask about a function, a KT session, your plan, or what you need next.</p></div>}</div>
         <div className="voice-panel voice-action-panel"><div className="voice-panel-head"><h2>Actions</h2><span>{pending.length} to review</span></div>
           {pending.map(a => <article className="voice-action" key={a.id}><small>Approval required</small><h3>{actionLabel[a.kind] ?? a.kind}</h3>
-            <p>{Object.values(a.payload).join(" · ")}</p><div className="voice-action-buttons"><button onClick={() => decide(a, true)} disabled={busyAction === a.id}>Approve</button>
+            <p>{Object.entries(a.payload).filter(([k]) => !k.endsWith("_id")).map(([, v]) => v).join(" · ")}</p><div className="voice-action-buttons"><button onClick={() => decide(a, true)} disabled={busyAction === a.id}>Approve</button>
               <button onClick={() => decide(a, false)} disabled={busyAction === a.id}>Decline</button></div></article>)}
           {done.map(a => <article className="voice-action voice-action-done" key={a.id}><small>Completed</small><h3>{actionLabel[a.kind] ?? a.kind}</h3>
             <p>{a.result?.status} · record {a.result?.record_id}</p></article>)}
